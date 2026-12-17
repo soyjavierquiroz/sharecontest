@@ -1,0 +1,60 @@
+name: ShareContest downloadable delivery
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  packages: read
+jobs:
+  export:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Export existing verified image without rebuilding
+        env:
+          IMAGE: ghcr.io/soyjavierquiroz/sharecontest@sha256:c2c15d6e244d1872d92a2899ad8f545fcb967b258d0036cb031df49027711b1a
+        run: |
+          set -euo pipefail
+          mkdir delivery
+          docker pull --platform linux/amd64 "$IMAGE"
+          docker tag "$IMAGE" sharecontest:jakawi-d9e2ef65
+          docker save sharecontest:jakawi-d9e2ef65 | gzip -n > delivery/images.tar.gz
+          python3 - <<'PYCODE'
+          import hashlib,json,os,subprocess,pathlib
+          p=pathlib.Path('delivery')
+          image=json.loads(subprocess.check_output(['docker','image','inspect',os.environ['IMAGE']]))[0]
+          assert image['Architecture']=='amd64' and image['Os']=='linux'
+          assert os.environ['IMAGE'] in image['RepoDigests']
+          with (p/'images.tar.gz').open('rb') as f: digest=hashlib.file_digest(f,'sha256').hexdigest()
+          manifest={'project':'sharecontest','source_revision':'d9e2ef65bc11522cbdf8790535671759c369a450','platform':'linux/amd64','registry_image':os.environ['IMAGE'],'image_ids':{'sharecontest:jakawi-d9e2ef65':image['Id']},'files_sha256':{'images.tar.gz':digest},'delivery_run':'https://github.com/'+os.environ['GITHUB_REPOSITORY']+'/actions/runs/'+os.environ['GITHUB_RUN_ID'],'rebuilt':False,'deployed':False}
+          (p/'release.json').write_text(json.dumps(manifest,indent=2)+'\n')
+          (p/'INSTALL.txt').write_text('Candidate only. Verify sha256sum --check SHA256SUMS, then docker load -i images.tar.gz when installation is authorized. Loaded tag: sharecontest:jakawi-d9e2ef65. Match image ID against release.json. No registry credentials needed for this archive. Use kurukin-infra apps/sharecontest/hughes2027 with this local tag and pull_policy=never for offline installation; do not deploy yet. No secrets or application data included.\n')
+          with (p/'SHA256SUMS').open('w') as out:
+              for f in sorted(p.iterdir()):
+                  if f.name!='SHA256SUMS':
+                      with f.open('rb') as stream: checksum=hashlib.file_digest(stream,'sha256').hexdigest()
+                      out.write(checksum+'  '+f.name+'\n')
+          PYCODE
+          (cd delivery && sha256sum --check SHA256SUMS)
+          docker image rm sharecontest:jakawi-d9e2ef65
+          docker load -i delivery/images.tar.gz
+          python3 - <<'PYCODE'
+          import json,subprocess
+          m=json.load(open('delivery/release.json'))
+          for tag,expected in m['image_ids'].items():
+              actual=json.loads(subprocess.check_output(['docker','image','inspect',tag]))[0]
+              assert actual['Id']==expected and actual['Architecture']=='amd64' and actual['Os']=='linux'
+          PYCODE
+          cat delivery/release.json >> "$GITHUB_STEP_SUMMARY"
+      - name: Publish downloadable installation files
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: sharecontest-jakawi-d9e2ef65-linux-amd64
+          path: delivery/*
+          compression-level: 0
+          retention-days: 90
+          if-no-files-found: error

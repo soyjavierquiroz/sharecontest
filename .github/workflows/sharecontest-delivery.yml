@@ -1,0 +1,55 @@
+name: ShareContest delivery
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: sharecontest-delivery-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  image:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f
+      - uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build candidate on GitHub runner
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8
+        with:
+          context: .
+          file: Dockerfile.delivery
+          platforms: linux/amd64
+          load: true
+          tags: ghcr.io/soyjavierquiroz/sharecontest:sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/soyjavierquiroz/sharecontest
+            org.opencontainers.image.revision=${{ github.sha }}
+      - name: Verify image boot and route registration without production connections
+        run: |
+          set -eu
+          image="ghcr.io/soyjavierquiroz/sharecontest:sha-${GITHUB_SHA}"
+          docker run --rm --network none "$image" composer check-platform-reqs --no-dev
+          docker run --rm --network none -e CACHE_STORE=array -e SESSION_DRIVER=array -e QUEUE_CONNECTION=sync "$image" php artisan route:list --path=api/v1 --json > routes.json
+          python3 - <<'PYCODE'
+          import json
+          routes=json.load(open('routes.json'))
+          assert any(r['uri']=='api/v1/inspect' and 'POST' in r['method'] for r in routes)
+          assert any(r['uri']=='api/v1/health' and 'GET' in r['method'] for r in routes)
+          PYCODE
+      - name: Publish verified candidate and immutable digest
+        run: |
+          set -eu
+          image="ghcr.io/soyjavierquiroz/sharecontest:sha-${GITHUB_SHA}"
+          docker push "$image"
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$image")
+          printf '### ShareContest candidate\nSource: `%s`\n\nImage: `%s`\n\nNo deployment performed.\n' "$GITHUB_SHA" "$digest" >> "$GITHUB_STEP_SUMMARY"

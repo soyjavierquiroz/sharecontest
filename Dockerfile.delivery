@@ -1,0 +1,18 @@
+# syntax=docker/dockerfile:1.7
+FROM php:8.4.26-apache-bookworm@sha256:52f04cd1e398edd0f80afa8330ce73bce61931ddbd0d5bdd919c6f914d02bcf8
+RUN apt-get update && apt-get install -y --no-install-recommends libpq-dev libzip-dev libonig-dev libxml2-dev libcurl4-openssl-dev \
+    && docker-php-ext-install -j2 pdo_pgsql pgsql curl mbstring xml zip opcache \
+    && pecl install redis-6.2.0 && docker-php-ext-enable redis \
+    && a2enmod rewrite && rm -rf /var/lib/apt/lists/*
+COPY --from=composer:2.8.12@sha256:5248900ab8b5f7f880c2d62180e40960cd87f60149ec9a1abfd62ac72a02577c /usr/bin/composer /usr/local/bin/composer
+WORKDIR /var/www/html
+COPY . .
+RUN composer install --no-dev --no-interaction --no-scripts --prefer-dist --optimize-autoloader \
+    && composer check-platform-reqs --no-dev \
+    && rm -f bootstrap/cache/*.php \
+    && mkdir -p storage/app/public storage/app/private storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs bootstrap/cache \
+    && chown -R www-data:www-data storage bootstrap/cache \
+    && sed -ri 's!/var/www/html!/var/www/html/public!g' /etc/apache2/sites-available/000-default.conf
+ENV APP_ENV=production APP_DEBUG=false LOG_CHANNEL=stderr
+EXPOSE 80
+CMD ["apache2-foreground"]
